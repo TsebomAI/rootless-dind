@@ -1,0 +1,43 @@
+# Rootless Docker-in-Docker: собственный dockerd от пользователя "agent",
+# собственный сокет, полная изоляция от docker на хосте.
+services:
+  dind-rootless:
+    build: .
+    image: rootless-dind:agent
+    container_name: rootless-dind
+
+    # --privileged требуется лишь для того, чтобы ядро разрешило создание
+    # user/mount/net namespaces внутри контейнера. Все процессы при этом
+    # работают от непривилегированного пользователя "agent".
+    privileged: true
+
+    # Весь контейнер выполняется от непривилегированного пользователя
+    # (root в образе отсутствует, sudo не установлен).
+    user: agent
+
+    # Слушаем только собственный unix-сокет, без tcp-листенера.
+    command: ["dockerd", "--host=unix:///srv/dind/docker.sock"]
+
+    volumes:
+      # Хранилище демона (образы, контейнеры) — именованный volume,
+      # а не /var/lib/docker хоста.
+      - dind-data:/home/agent/.local/share/docker
+      # Каталог сокета: другие контейнеры могут смонтировать этот volume,
+      # чтобы обращаться к внутреннему демону.
+      - dind-socket:/srv/dind
+
+    # Сокет хоста /var/run/docker.sock НАМЕРЕННО не монтируется:
+    # внутренний демон полностью независим от docker на хосте.
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "docker", "info", "--format", "{{.Server.Version}}"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  dind-data:
+  dind-socket:
