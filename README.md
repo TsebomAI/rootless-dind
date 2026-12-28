@@ -21,21 +21,23 @@
 rootless-dind/
 ├── Dockerfile          # образ: docker:29-dind + rootlesskit + пользователь agent
 ├── docker-compose.yml  # запуск контейнера
+├── check-host.sh       # read-only проверка требований хоста
 └── README.md
 ```
 
 ## Требования к хосту
 
+Запустите готовую read-only проверку: **`./check-host.sh`** — она покажет,
+что уже настроено и что нужно исправить. Вручную:
+
 - Linux + Docker Engine 20.10+ (рекомендуется cgroup v2);
 - ядру разрешены непривилегированные user namespaces:
 
   ```bash
-  cat /proc/sys/kernel/unprivileged_userns_clone   # должно быть 1 (Debian/Ubuntu)
-  sysctl user.max_user_namespaces                  # должно быть > 0
+  cat /proc/sys/kernel/unprivileged_userns_clone          # 1 (патч Debian/Ubuntu, если есть)
+  sysctl user.max_user_namespaces                         # > 0
+  sysctl kernel.apparmor_restrict_unprivileged_userns     # 0 на Ubuntu 23.10+/24.04 (если = 1 — см. troubleshooting)
   ```
-
-- Ubuntu 24.04+ на хосте: если `rootlesskit` жалуется на создание namespaces,
-  выполните `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
 ## Быстрый старт
 
@@ -136,9 +138,35 @@ docker compose exec dind-rootless docker info --format '{{.DockerRootDir}}'
 
 ## Устранение неполадок
 
+### `fork/exec /proc/self/exe: operation not permitted`
+
+Контейнер уходит в рестарт, в `docker logs`:
+
+```
+[rootlesskit:parent] error: failed to start the child: fork/exec /proc/self/exe: operation not permitted
+```
+
+Причина: на хосте **Ubuntu 23.10+/24.04** AppArmor по умолчанию запрещает
+создание непривилегированных user namespaces
+(`kernel.apparmor_restrict_unprivileged_userns=1`). Флаг `privileged: true`
+не помогает — ограничение действует для процессов без AppArmor-профиля,
+а rootlesskit внутри контейнера выполняется без него.
+
+Исправление (нужен sudo на хосте):
+
+```bash
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/99-userns.conf
+sudo sysctl --system
+docker compose down && docker compose up -d
+```
+
+На Debian также проверьте `kernel.unprivileged_userns_clone=1` и
+`user.max_user_namespaces > 0` (`./check-host.sh` покажет всё сразу).
+
+### Прочее
+
 | Симптом | Решение |
 |---|---|
 | `failed to mount overlay: operation not supported` (ядро < 5.11) | в образе уже есть `fuse-overlayfs`; при необходимости явно: `command: ["dockerd", "--storage-driver=fuse-overlayfs", "--host=unix:///srv/dind/docker.sock"]` |
 | ошибки `iptables`/`nf_tables` при старте внутренних контейнеров | проверьте на хосте, что загружены модули `nf_tables` (или `ip_tables`), либо запустите демон с `--iptables=false` |
 | медленная сеть / проблемы MTU | `-e DOCKERD_ROOTLESS_ROOTLESSKIT_MTU=65520` |
-| `permission denied` при создании namespaces на Ubuntu 24.04+ хосте | `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
