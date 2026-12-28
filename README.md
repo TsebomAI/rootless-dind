@@ -36,7 +36,7 @@ rootless-dind/
   ```bash
   cat /proc/sys/kernel/unprivileged_userns_clone          # 1 (патч Debian/Ubuntu, если есть)
   sysctl user.max_user_namespaces                         # > 0
-  sysctl kernel.apparmor_restrict_unprivileged_userns     # 0 на Ubuntu 23.10+/24.04 (если = 1 — см. troubleshooting)
+  sysctl kernel.apparmor_restrict_unprivileged_userns     # 0 на Ubuntu 23.10+/24.04/26.04 (если = 1 — см. troubleshooting)
   ```
 
 ## Быстрый старт
@@ -146,11 +146,17 @@ docker compose exec dind-rootless docker info --format '{{.DockerRootDir}}'
 [rootlesskit:parent] error: failed to start the child: fork/exec /proc/self/exe: operation not permitted
 ```
 
-Причина: на хосте **Ubuntu 23.10+/24.04** AppArmor по умолчанию запрещает
-создание непривилегированных user namespaces
-(`kernel.apparmor_restrict_unprivileged_userns=1`). Флаг `privileged: true`
-не помогает — ограничение действует для процессов без AppArmor-профиля,
-а rootlesskit внутри контейнера выполняется без него.
+Причина: на хосте **Ubuntu 23.10+ (24.04, 26.04 LTS)** AppArmor по умолчанию
+ограничивает непривилегированные user namespaces: процесс без AppArmor-профиля
+создаёт namespaces, но попадает в профиль `unprivileged_userns`, запрещающий
+все capabilities — rootlesskit/dockerd в нём работать не могут. Флаг
+`privileged: true` не помогает: ограничение действует на процессы контейнера
+без профиля.
+
+На **Ubuntu 26.04** добавлен второй sysctl
+`kernel.apparmor_restrict_unprivileged_unconfined=1` (hardening против
+переходов между профилями); достаточно отключить первый — механизм
+ограничений выключается целиком.
 
 Исправление (нужен sudo на хосте):
 
@@ -159,6 +165,10 @@ echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/9
 sudo sysctl --system
 docker compose down && docker compose up -d
 ```
+
+Более «точный» путь без ослабления системы — собственный AppArmor-профиль
+с правилом `userns,` для контейнера (`--security-opt apparmor=...`), но для
+dev-машины sysctl-вариант проще.
 
 На Debian также проверьте `kernel.unprivileged_userns_clone=1` и
 `user.max_user_namespaces > 0` (`./check-host.sh` покажет всё сразу).

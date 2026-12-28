@@ -31,13 +31,23 @@ if [ -r /proc/sys/kernel/unprivileged_userns_clone ]; then
 	fi
 fi
 
-# 3) Ubuntu 23.10+/24.04: ограничение AppArmor на непривилегированные userns
+# 3) Ubuntu 23.10+/24.04/26.04: ограничение AppArmor на непривилегированные userns
 if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
 	v="$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
 	if [ "$v" = "0" ]; then
 		printf '%s kernel.apparmor_restrict_unprivileged_userns = 0 (не ограничивает)\n' "$OK"
 	else
-		printf '%s kernel.apparmor_restrict_unprivileged_userns = %s — AppArmor блокирует создание\n     непривилегированных user namespaces (именно это даёт ошибку\n     "fork/exec /proc/self/exe: operation not permitted").\n     Исправление: echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf && sudo sysctl --system\n' "$FAIL" "$v"
+		printf '%s kernel.apparmor_restrict_unprivileged_userns = %s — AppArmor блокирует\n     полноценное использование непривилегированных user namespaces\n     (именно это даёт ошибку "fork/exec /proc/self/exe: operation not permitted").\n     Исправление: echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf && sudo sysctl --system\n' "$FAIL" "$v"
+	fi
+fi
+
+# 3b) Ubuntu 26.04: дополнительный sysctl hardening
+if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined ]; then
+	v="$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined)"
+	if [ "$v" = "0" ]; then
+		printf '%s kernel.apparmor_restrict_unprivileged_unconfined = 0\n' "$OK"
+	else
+		printf ' [INFO] kernel.apparmor_restrict_unprivileged_unconfined = %s (Ubuntu 26.04;\n        не важен, если apparmor_restrict_unprivileged_userns=0 — механизм отключается целиком)\n' "$v"
 	fi
 fi
 
