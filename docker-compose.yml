@@ -11,6 +11,13 @@ services:
     # работают от непривилегированного пользователя "agent".
     privileged: true
 
+    # Точечный AppArmor-профиль (см. apparmor/): разрешает непривилегированные
+    # user namespaces на Ubuntu 23.10+/24.04/26.04 без отключения общесистемного
+    # kernel.apparmor_restrict_unprivileged_userns. Профиль должен быть загружен
+    # на хосте заранее: sudo ./apparmor/install.sh
+    security_opt:
+      - apparmor=rootless-dind
+
     # Весь контейнер выполняется от непривилегированного пользователя
     # (root в образе отсутствует, sudo не установлен).
     user: agent

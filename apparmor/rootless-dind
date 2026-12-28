@@ -1,0 +1,101 @@
+# AppArmor-профиль для контейнера rootless-dind.
+#
+# База — официальный профиль docker-default
+# (github.com/moby/profiles, apparmor/template.go), с тремя точечными
+# отличиями, необходимыми для rootless Docker-in-Docker:
+#
+#   1. userns,  — создание непривилегированных user namespaces без понижения
+#                 в профиль "unprivileged_userns", запрещающий capabilities.
+#                 Это исправляет ошибку
+#                 "[rootlesskit:parent] error: failed to start the child:
+#                 fork/exec /proc/self/exe: operation not permitted"
+#                 на Ubuntu 23.10+/24.04/26.04 БЕЗ отключения общесистемного
+#                 kernel.apparmor_restrict_unprivileged_userns;
+#   2. mount,   — mounts разрешены вместо deny: rootlesskit и dockerd монтируют
+#                 в собственных namespaces; ядро по-прежнему ограничивает их
+#                 namespaces, принадлежащими процессу (без CAP_SYS_ADMIN
+#                 в initial user namespace);
+#   3. /proc/sys/net — запись namespaced сетевых sysctl (net.ipv4.ip_forward
+#                 и т.п.): они принадлежат собственному netns контейнера
+#                 и хост не затрагивают (в docker-default запрещены все
+#                 /proc/sys кроме /proc/sys/k*).
+#
+# Установка на хост:  sudo ./apparmor/install.sh
+# Или вручную:        sudo install -Dm644 apparmor/rootless-dind \
+#                         /etc/apparmor.d/containers/rootless-dind
+#                     sudo apparmor_parser -r -W /etc/apparmor.d/containers/rootless-dind
+# Использование:      security_opt: apparmor=rootless-dind (уже в docker-compose.yml)
+
+abi <abi/3.0>,
+
+#include <tunables/global>
+
+profile "rootless-dind" flags=(attach_disconnected,mediate_deleted) {
+  network,
+  # Disallow obsolete socket families removed from the Linux kernel.
+  # AF_DECnet has no AppArmor family name, so it cannot be denied here.
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/
+  deny network alg,
+  # Disallow AF_VSOCK to prevent host/guest communication.
+  deny network vsock,
+  capability,
+  file,
+  umount,
+  # rootlesskit/dind need mounts inside their own namespaces.
+  mount,
+
+  # The key rule: allows unprivileged user namespace creation for this
+  # profile's tasks (Ubuntu 23.10+ userns restriction) without demotion
+  # to the capability-denying "unprivileged_userns" profile.
+  userns,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  # and /proc/sys/net (namespaced sysctls of the container's own netns)
+  deny @{PROC}/sys/[^kn]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # Host (privileged) processes and dockerd may send signals to container
+  # processes (for "docker stop"/"docker kill").
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes (for "docker stop").
+  signal (receive) peer=runc,
+  # crun may send signals to container processes (for "docker stop").
+  signal (receive) peer=crun,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer="rootless-dind",
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing a stacked label such
+  # as "rootless-dind//&unconfined". Allow signals to peers with this
+  # stacked label as well.
+  signal (send,receive) peer="rootless-dind//&unconfined",
+  # allow processes within the container to trace each other, provided all
+  # other LSM and yama settings allow it.
+  ptrace (trace,tracedby,read,readby) peer="rootless-dind",
+  # Same stacked-label peer as the signal rule above.
+  ptrace (trace,tracedby,read,readby) peer="rootless-dind//&unconfined",
+}

@@ -37,7 +37,7 @@ if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
 	if [ "$v" = "0" ]; then
 		printf '%s kernel.apparmor_restrict_unprivileged_userns = 0 (не ограничивает)\n' "$OK"
 	else
-		printf '%s kernel.apparmor_restrict_unprivileged_userns = %s — AppArmor блокирует\n     полноценное использование непривилегированных user namespaces\n     (именно это даёт ошибку "fork/exec /proc/self/exe: operation not permitted").\n     Исправление: echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf && sudo sysctl --system\n' "$FAIL" "$v"
+		printf '%s kernel.apparmor_restrict_unprivileged_userns = %s — AppArmor ограничивает\n     непривилегированные user namespaces (именно это даёт ошибку\n     "fork/exec /proc/self/exe: operation not permitted").\n     Вариант 1 (точечный): sudo ./apparmor/install.sh (профиль rootless-dind).\n     Вариант 2 (общесистемный): echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf && sudo sysctl --system\n' "$FAIL" "$v"
 	fi
 fi
 

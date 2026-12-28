@@ -22,6 +22,9 @@ rootless-dind/
 ├── Dockerfile          # образ: docker:29-dind + rootlesskit + пользователь agent
 ├── docker-compose.yml  # запуск контейнера
 ├── check-host.sh       # read-only проверка требований хоста
+├── apparmor/
+│   ├── rootless-dind   # AppArmor-профиль (docker-default + userns, ...)
+│   └── install.sh      # установка профиля на хост (sudo)
 └── README.md
 ```
 
@@ -36,10 +39,19 @@ rootless-dind/
   ```bash
   cat /proc/sys/kernel/unprivileged_userns_clone          # 1 (патч Debian/Ubuntu, если есть)
   sysctl user.max_user_namespaces                         # > 0
-  sysctl kernel.apparmor_restrict_unprivileged_userns     # 0 на Ubuntu 23.10+/24.04/26.04 (если = 1 — см. troubleshooting)
+  sysctl kernel.apparmor_restrict_unprivileged_userns     # 0 ИЛИ загружен профиль apparmor/rootless-dind
   ```
 
 ## Быстрый старт
+
+На Ubuntu 23.10+/24.04/26.04 сначала загрузите AppArmor-профиль (иначе
+контейнер не стартует — compose ссылается на профиль `rootless-dind`):
+
+```bash
+sudo ./apparmor/install.sh
+```
+
+Дальше:
 
 ```bash
 docker compose up -d --build
@@ -60,6 +72,7 @@ docker compose exec dind-rootless which sudo   # пусто
 ```bash
 docker build -t rootless-dind:agent .
 docker run -d --name rootless-dind --privileged \
+  --security-opt apparmor=rootless-dind \
   -v dind-data:/home/agent/.local/share/docker \
   -v dind-socket:/srv/dind \
   rootless-dind:agent dockerd --host=unix:///srv/dind/docker.sock
@@ -136,6 +149,59 @@ docker compose exec dind-rootless docker info --format '{{.DockerRootDir}}'
   требуют делегирования cgroup пользователю `agent`; без делегания они просто
   не будут действовать (демон стартует с предупреждением).
 
+## AppArmor-профиль (вместо отключения sysctl)
+
+Вместо того чтобы отключать `kernel.apparmor_restrict_unprivileged_userns`
+во всей системе, можно загрузить точечный AppArmor-профиль `rootless-dind`.
+Профиль = официальный `docker-default` (moby/profiles) плюс три отличия для
+rootless dind:
+
+- `userns,` — создание непривилегированных user namespaces без понижения в
+  профиль `unprivileged_userns` (который запрещает capabilities);
+- `mount,` — вместо `deny mount,`: rootlesskit/dockerd монтируют внутри
+  собственных namespaces (ядро по-прежнему ограничивает их namespaces,
+  принадлежащими процессу);
+- запись в `/proc/sys/net/**` — namespaced сетевые sysctls собственного
+  netns контейнера (например, `net.ipv4.ip_forward`).
+
+Работает на Ubuntu 23.10/24.04/26.04 при обоих sysctl, равных `1`
+(включая `kernel.apparmor_restrict_unprivileged_unconfined`).
+
+### Установка (на хосте, один раз)
+
+```bash
+sudo ./apparmor/install.sh            # копирует профиль в /etc/apparmor.d/containers/ и грузит
+sudo aa-status | grep rootless-dind   # профиль должен быть в списке
+```
+
+Перезагрузка профиля после правки:
+
+```bash
+sudo apparmor_parser -r -W /etc/apparmor.d/containers/rootless-dind
+```
+
+### Проверка
+
+```bash
+docker compose up -d
+docker compose exec dind-rootless cat /proc/1/attr/current
+# rootless-dind        <- профиль применён (privileged + явный профиль = профиль)
+```
+
+Если там `unconfined` — профиль не загружен, либо docker старый: в старых
+версиях был баг moby/moby#38075 (профиль терялся при рестарте privileged-
+контейнера; исправлен в 2026) — обновите docker.
+
+### Отладка профиля
+
+```bash
+sudo dmesg | grep -i 'DENIED.*rootless-dind'
+```
+
+Добавьте недостающее правило в `apparmor/rootless-dind` и перезагрузите
+профиль. Помните: в AppArmor `deny`-правила имеют приоритет над `allow`
+независимо от порядка.
+
 ## Устранение неполадок
 
 ### `fork/exec /proc/self/exe: operation not permitted`
@@ -158,17 +224,23 @@ docker compose exec dind-rootless docker info --format '{{.DockerRootDir}}'
 переходов между профилями); достаточно отключить первый — механизм
 ограничений выключается целиком.
 
-Исправление (нужен sudo на хосте):
+Исправление — один из двух вариантов:
+
+**Вариант 1 (рекомендуется): AppArmor-профиль** — см. раздел «AppArmor-профиль»
+выше; не ослабляет систему, работает при всех sysctl = 1:
+
+```bash
+sudo ./apparmor/install.sh
+docker compose down && docker compose up -d
+```
+
+**Вариант 2: отключить ограничение общесистемно** (нужен sudo на хосте):
 
 ```bash
 echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/99-userns.conf
 sudo sysctl --system
 docker compose down && docker compose up -d
 ```
-
-Более «точный» путь без ослабления системы — собственный AppArmor-профиль
-с правилом `userns,` для контейнера (`--security-opt apparmor=...`), но для
-dev-машины sysctl-вариант проще.
 
 На Debian также проверьте `kernel.unprivileged_userns_clone=1` и
 `user.max_user_namespaces > 0` (`./check-host.sh` покажет всё сразу).
